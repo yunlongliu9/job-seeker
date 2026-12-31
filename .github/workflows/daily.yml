@@ -1,0 +1,107 @@
+name: Job Seeker
+on:
+  schedule:
+    - cron: '0 9 * * *'
+      timezone: Europe/Berlin
+    - cron: '0 9 * * 0-6'
+      timezone: Asia/Shanghai
+  workflow_dispatch:
+    inputs:
+      market:
+        description: Market
+        type: choice
+        options: [DE, CN]
+        default: DE
+      repeat:
+        type: boolean
+        description: Include previously shown matches
+        default: false
+permissions:
+  contents: read
+jobs:
+  scan:
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' ||
+      (github.event.schedule == '0 9 * * *' && contains(vars.JOB_MARKETS || 'DE', 'DE')) ||
+      (github.event.schedule == '0 9 * * 0-6' && contains(vars.JOB_MARKETS, 'CN')))
+    concurrency:
+      group: job-seeker-daily
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    steps:
+      - name: Choose scheduled market
+        id: choose
+        env:
+          REQUESTED: ${{ inputs.market }}
+          ENABLED: ${{ vars.JOB_MARKETS || 'DE' }}
+        run: |
+          python3 - <<'PY'
+          import json, os
+          market = os.environ.get("REQUESTED")
+          if not market:
+              # GitHub passes the cron expression, not a zone, in event.schedule.
+              cron = json.load(open(os.environ["GITHUB_EVENT_PATH"]))["schedule"]
+              market = {"0 9 * * *": "DE", "0 9 * * 0-6": "CN"}[cron]
+              if market not in os.environ["ENABLED"].upper().replace(" ", "").split(","):
+                  market = ""
+          if market in ("DE", "CN"):
+              with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+                  print("market=" + market, file=out)
+          PY
+      - if: steps.choose.outputs.market
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - if: steps.choose.outputs.market
+        id: mode
+        env:
+          PASSWORD: ${{ secrets.REPORT_PASSWORD }}
+          CONFIG: ${{ secrets.JOB_CONFIG }}
+          GMAIL: ${{ secrets.GMAIL_OAUTH }}
+        run: |
+          mode=public
+          if [[ -n "$PASSWORD$CONFIG$GMAIL" ]]; then
+            mode=private
+            if [[ ${#PASSWORD} -lt 16 ]]; then echo "Set REPORT_PASSWORD first"; exit 1; fi
+          fi
+          echo "kind=$mode" >> "$GITHUB_OUTPUT"
+      - if: steps.choose.outputs.market
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: state
+          key: seen-v1-${{ steps.choose.outputs.market }}-${{ steps.mode.outputs.kind }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            seen-v1-${{ steps.choose.outputs.market }}-${{ steps.mode.outputs.kind }}-
+      - if: steps.choose.outputs.market
+        id: report
+        env:
+          JOB_CONFIG: ${{ secrets.JOB_CONFIG }}
+          REPORT_PASSWORD: ${{ secrets.REPORT_PASSWORD }}
+          GMAIL_OAUTH: ${{ secrets.GMAIL_OAUTH }}
+          MARKET: ${{ steps.choose.outputs.market }}
+          REPEAT: ${{ inputs.repeat }}
+        run: |
+          args=()
+          if [[ "$REPEAT" == true ]]; then args+=(--all); fi
+          python3 -m seeker --market "$MARKET" "${args[@]}"
+      - if: always() && steps.report.outcome == 'success' && steps.mode.outputs.kind == 'private'
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: encrypted-report-${{ github.run_attempt }}
+          path: output/*.locked.html
+          if-no-files-found: error
+          retention-days: 7
+      - if: steps.report.outcome == 'success' && steps.mode.outputs.kind == 'public'
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: public-job-board-${{ github.run_attempt }}
+          path: output/*.html
+          if-no-files-found: error
+          retention-days: 7
+      - if: steps.choose.outputs.market
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: state
+          key: seen-v1-${{ steps.choose.outputs.market }}-${{ steps.mode.outputs.kind }}-${{ github.run_id }}-${{ github.run_attempt }}

@@ -1,0 +1,15 @@
+__pycache__/
+*.py[cod]
+.venv/
+.env*
+tmp/
+output/
+private/
+state/
+*.sqlite*
+*.gpg
+*.pem
+*credentials*.json
+*token*.json
+*.eml
+.codex/

@@ -1,0 +1,20 @@
+{
+  "DE": {
+    "timezone": "Europe/Berlin",
+    "sources": ["siemens", "bosch", "greenhouse:celonis:Celonis"],
+    "priority": ["Erlangen", "Nürnberg", "Fürth", "Schwabach"],
+    "areas": ["Würzburg", "Stuttgart", "Frankfurt am Main", "Eschborn", "Ruhr", "Dortmund", "Essen", "Bochum", "Duisburg", "Gelsenkirchen", "Oberhausen", "Mülheim an der Ruhr", "Hagen", "Herne", "Bottrop", "Recklinghausen", "Hamm", "München"],
+    "exclude_areas": ["Berlin", "Hamburg"],
+    "kinds": ["student", "research"],
+    "student": true
+  },
+  "CN": {
+    "timezone": "Asia/Shanghai",
+    "years": 0, "entry_level": true, "degree": "本科", "exclude_areas": ["Hong Kong", "Macau", "Macao", "Taiwan", "香港", "澳门", "台湾"],
+    "sources": ["tencent", "smart:SyngentaGroup", "chinahr", "bosch", "greenhouse:airbnb:Airbnb", "greenhouse:canonical:Canonical", "greenhouse:mongodb:MongoDB"],
+    "priority": [],
+    "areas": [],
+    "kinds": ["campus", "regular", "intern", "student", "research"],
+    "owners": {"Syngenta Group": "国企背景", "腾讯": "私企背景", "Bosch Group": "外企", "Airbnb": "外企", "Canonical": "外企", "MongoDB": "外企", "中国银行股份有限公司": "国企背景", "中国移动通信集团有限公司": "国企背景", "国家电网有限公司": "国企背景", "中国电信集团有限公司": "国企背景"}
+  }
+}

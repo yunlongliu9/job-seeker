@@ -1,20 +1,80 @@
 # Job Seeker
 
-[修改每日求职流程](workflow.md) · [查看修改历史](../../commits/HEAD/workflow.md)
+Python 3.11+ 的求职筛选器。用 GitHub Actions 定时扫描，或在本机运行。公共数据模式不需要 API Key。不发送邮件，不提交简历。中国按企业背景分组，其他地区使用统一岗位列表。
 
-这是由 ChatGPT 定时任务解释执行的求职代理。仓库保存流程，ChatGPT 负责调度和连接 Gmail、网页与 Drive。无需部署，也没有 GitHub Actions 后台服务。
+[运行 Job Seeker](../../actions/workflows/daily.yml) · [筛选配置](settings.json) · [个人配置示例](examples/config.json) · [测试](../../actions/workflows/test.yml)
 
-## 修改方法
+## GitHub 上直接运行
 
-编辑默认分支的 workflow.md 并提交。下一次运行会读取最新版本。修改地域、方向或排除条件时编辑“企业筛选”，修改表格时编辑“输出”。回退时用 Git 历史恢复旧版文件。读取失败或文件无效时，任务使用私有备份规则并提示，不发送邮件。
+1. 在 Actions → Job Seeker → Run workflow 选 main、DE 或 CN。勾选 repeat 可以重新列出最近展示过的岗位，仍会排除能识别的已投岗位。
+2. 打开运行页面，在 Summary 看两列表格。Artifacts 中下载 HTML 报告，解压后可离线搜关键词、选城市、点击岗位。报告保留 7 天。
+3. 每天当地 09:00，包括周末。初始仅开启德国。要切换国家，在 Settings → Secrets and variables → Actions → Variables 添加仓库变量 **JOB_MARKETS**，填 DE、CN 或 DE,CN。德国用 Europe/Berlin，中国用 Asia/Shanghai。GitHub 可能延迟启动，停用的市场在运行记录中显示 skipped。公开仓库长时间无活动可能暂停定时任务。
 
-## 私有设置
+**本仓库公开。** 默认报告是公共职位样本，任何人都可以看，不含个人申请状态。不要在仓库、工单、Actions 输入或运行日志填写个人信息。设置以下任意 Secret 后，运行页面只显示状态，报告变成加密 HTML。用浏览器打开下载的 .locked.html，在本机输入密码。密码遗失不能恢复。仅打开自己信任的运行产物。
 
-德国时间每日 09:00，包括节假日。修改触发时间需同时调整 ChatGPT 任务和时间窗口。账号授权、个人资料、材料目录、邮件发送限制及保底规则保存在任务端。公开仓库不能授予发送权限，也不要提交简历、邮件、令牌、投递历史或个人配置。
+| GitHub Actions Secret | 内容 |
+|---|---|
+| REPORT_PASSWORD | 私人模式必需。先设置独立的随机长密码，至少 16 个字符。 |
+| JOB_CONFIG | 私有 JSON，结构见 examples/config.json，按国家覆盖公开默认值。不用重复所有字段。 |
+| GMAIL_OAUTH | 可选。只读授权后生成的 private/gmail.json 完整内容。中国默认不调用 Gmail。 |
 
-## 验收示例
+工作流只允许 main 读取密钥，PR 测试不使用密钥。修改 main 代码的权限等同于有机会访问运行时密钥，请控制写权限。敏感内容不进 Git，也不上传明文报告。托管缓存只有岗位摘要键、日期和状态，私人模式的键用密码做 HMAC。缓存可能被提前清除，更换密码后也会重新出现旧岗位。需要长期保留的投递记录请写入私有 applied。
 
-- 同一岗位出现在两个平台，仅保留一个企业申请入口。
-- 前日 09:00 入窗，当日 09:00 留到次日。夏令时切换时窗口为 23 或 25 小时。
-- 确认信只显示公司时排除该公司。普通招聘提醒不触发该规则。
-- 附件获取失败仍输出手动申请链接。SENT 已确认的岗位只进已发送表。
+## 在本地运行
+
+无需安装 Python 第三方库。使用带 IANA 时区数据的 Python，Windows 缺少数据时安装 tzdata。仅托管加密和加密测试需要 Node.js 22+。
+
+```bash
+python3 -m seeker --market DE
+python3 -m seeker --market CN --all
+python3 -m seeker --market CN --offline --input examples/jobs.jsonl --preview
+python3 -m unittest discover -v
+node tests/roundtrip.mjs
+```
+
+结果在 output/ 下，含 .md 和 .html。state/ 保存最近 60 天已展示岗位的摘要。--preview 不写历史，--date YYYY-MM-DD 设定邮箱窗口与资格截止日期，网站始终取当前公开列表，不提供历史快照。--input 可以重复附加多个 JSONL，--offline 仅处理本地输入。示例使用虚构岗位。
+
+## 中国筛选
+
+未指定城市时按全国主要大陆工作地初筛。默认是面向入门岗位的示例条件（本科、0 年经验），不是对求职者经历的判断。招聘类别含校招、社招、实习、学生和科研岗位。先将 examples/config.json 复制到 private/config.json，再按实际情况改动或删去示例值。也可在本地直接临时运行：
+
+```bash
+JOB_CONFIG='{"CN":{"areas":["合肥","上海/浦东新区","江苏省"],"degree":"硕士","years":1,"entry_level":false}}' python3 -m seeker --market CN --all
+```
+
+- areas 与 priority 的并集是允许范围，priority 优先。仅覆盖 areas 时自动清空原 priority。exclude_areas 优先排除。上海/浦东新区要求两者均出现。仅写上海、未提供区名的岗位无法通过区级精筛。地区词典覆盖常见省市及部分英文别名，可在 regions 自定义地域列表。区域匹配基于工作地点文字，不是地图测距。
+- degree 取不限、高中、大专、本科、硕士、博士。按到岗时可用学历设置。years 为工作年限，entry_level 排除明显资深和管理岗。student、fresh 为布尔值，graduation 为毕业年份，graduation_month 格式为 YYYY-MM。专业 majors 取交集，明确要求的 skills 须全部满足。days_per_week、months 用于实习到岗要求。
+- kinds 可选 regular、campus、intern、research、student。keywords 追加方向，exclude_keywords 排除关键词。支持职业资格等额外结构化字段，岗位 requires 与个人配置同名值逐项比较。
+- 国企背景、私企背景、外企按预设集团背景及人工核对的公司名映射。集团背景不等同于劳动合同签约主体或编制。owners 按完整公司名覆盖。缺少企业性质或个人字段的岗位列入“待核实”，不会猜测为私营。非中国岗位丢弃所有制字段。
+- 自动识别明确出现的学历、经历、届别等部分硬条件。复杂的专业、语言、户籍、身份、海外学历认证、可替代条件等需回原帖核实。未写明的限制不会被自动补全。对复杂 JD 可将人工确认的条件写入 requires。
+
+## 来源与边界
+
+| 适配器 | 范围 |
+|---|---|
+| siemens | 西门子公开 Werkstudent 检索页，按下一页遍历 |
+| bosch、smart:SyngentaGroup | SmartRecruiters 列表分页及岗位详情，可增加 smart:公司标识 |
+| tencent | 腾讯社会招聘技术类公开接口，分页及条件详情，不含独立校招站 |
+| chinahr | 新华英才公开职位首页及详情，仅为样本 |
+| greenhouse:标识:企业名 | Greenhouse 公开企业列表与详情 |
+| Gmail、JSONL | 可选的提醒、申请记录或其他来源补充 |
+
+中国示例将先正达集团按中国中化旗下集团背景映射，参考[中国中化公开资料](https://www.sinochem.com/sinochem/dzyjj/dj77/gzdt/2026/1/I1461417334940893184.html)。企业关系变化时请更新 owners。中国覆盖有限，尤其是校招与国企，不包含登录后才能读取的招聘平台。其他国家可在 private/config.json 加入对应两位代码、timezone、sources、kinds、areas，使用命令行 --market。Greenhouse 对其他国家需配置 country_name。
+
+遇到限流或接口变化时保留其他来源并给出提示，所有数据源均失败时返回非零退出码。优先使用 ATS 的 applyUrl，其次是具体岗位页。不会绕过登录或验证，不保证每个按钮持续有效。采集只读取岗位，不对第三方招聘网站执行提交。
+
+## 可选 Gmail 只读接入
+
+原 ChatGPT 定时任务继续使用 [workflow.md](workflow.md) 以及它自己的连接授权。GitHub 无权继承该授权，也不负责原任务的邮件投递、Drive 或 FAU 专项监控。不要把 ChatGPT 凭据交给 GitHub。
+
+1. 在自己的 Google Cloud 项目启用 Gmail API，配置 OAuth 同意屏幕及测试用户，创建桌面应用客户端。将下载的 JSON 放在 private/ 下。
+2. 在自己的电脑运行 `python3 -m seeker.oauth private/client.json`，浏览器完成一次只读授权。生成 private/gmail.json 后本地 DE 自动读取。外部应用测试状态下刷新令牌可能很快过期。
+3. 若希望托管运行也能查重，先设置 REPORT_PASSWORD，再将该文件原样保存为 GMAIL_OAUTH Secret。切勿提交文件。需要关闭时删除 Secret 并在 Google 账户撤销授权。
+4. 按前一天 09:00（含）至当日 09:00（不含）换算时间戳，分页后按 internalDate 毫秒复核。匹配 60 天内的申请确认、拒信、已发件、草稿。公司明确而岗位不可识别时保守排除该公司。启用邮箱时会读取窗口内邮件和查重候选正文，仅在进程内处理。
+5. 支持部分 LinkedIn、Indeed、StepStone、XING 和 ATS 的直接岗位链接。复杂跟踪跳转、模板变化及模糊确认信可能漏识别，邮件候选标为待核实。扩充可信域名使用 mail_hosts，中国启用时设置 gmail 为 true 并提供 mail_cities 或 areas。已知记录可手动写 applied，用 company 配 id 或 title，仅写 company 会排除整家公司。
+
+## 维护
+
+- [调度及加密报告](.github/workflows/daily.yml) · [采集](seeker/sources.py) · [筛选](seeker/core.py) · [邮箱](seeker/mail.py) · [报告](seeker/report.py)
+- [本地输入样例](examples/jobs.jsonl)每行一个对象，至少提供 country、company、title、city、url。可补充 id、kind、owner、deadline、description、requires、remote、active。多地用分号分隔。只导入可信的具体 HTTPS 岗位入口。
+- CI 在推送与 PR 上跑离线测试。main 提交信息带 [live-check] 时额外对德国及中国公开来源做只读预演，不读取私密信息，不更新历史。

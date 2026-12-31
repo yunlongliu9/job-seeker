@@ -1,0 +1,18 @@
+{
+  "CN": {
+    "areas": ["安徽省", "江苏省/南京", "上海/浦东新区"],
+    "exclude_areas": ["芜湖"],
+    "regions": {"自定义通勤圈": ["合肥", "南京", "滁州"]},
+    "years": 0, "entry_level": true, "degree": "本科",
+    "graduation": 2028, "graduation_month": "2028-06", "fresh": true, "student": true,
+    "majors": ["软件工程", "计算机科学"], "skills": ["Java", "SQL"],
+    "days_per_week": 3, "months": 6,
+    "kinds": ["regular", "campus", "intern", "research"],
+    "owners": {"示例科技集团": "国企背景"},
+    "applied": [{"company": "示例企业", "id": "4567"}]
+  },
+  "DE": {
+    "applied": [{"company":"Example AG","id":"1234"}],
+    "mail_hosts": ["careers.example.org"]
+  }
+}

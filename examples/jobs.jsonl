@@ -1,0 +1,5 @@
+{"country":"CN","company":"示例轨道集团","owner":"国企背景","id":"10001","title":"后端开发工程师","city":"安徽省合肥市高新区","requires":{"degree":"本科","years":0},"url":"https://example.org/jobs/10001"}
+{"country":"CN","company":"示例软件公司","owner":"私企背景","id":"10002","title":"AI Agent 开发工程师","city":"上海市浦东新区","url":"https://example.org/jobs/10002"}
+{"country":"CN","company":"Example Systems","owner":"外企","id":"10003","title":"Cloud Software Engineer","city":"南京","url":"https://example.org/jobs/10003"}
+{"country":"CN","company":"示例软件公司","owner":"私企背景","id":"10004","title":"2028届 Java 后端开发","city":"上海市徐汇区","requires":{"cohorts":[2028],"majors":["计算机科学","软件工程"],"skills":["Java","SQL"]},"url":"https://example.org/jobs/10004"}
+{"country":"DE","company":"Example Systems","id":"10005","title":"Werkstudent Cloud Engineering","city":"Erlangen","url":"https://example.org/jobs/10005"}
