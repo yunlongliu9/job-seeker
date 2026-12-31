@@ -72,8 +72,13 @@ def siemens(cfg):
             if not link or not cities:
                 raise ValueError('card')
             if 'Germany' in card or 'Deutschland' in card:
-                yield dict(company='Siemens', title=clean(link[3]), id=link[2], city=';'.join(map(clean, cities)),
-                           country='DE', url=html.unescape(link[1]))
+                href = html.unescape(link[1])
+                if not href.startswith('https://jobs.siemens.com/'):
+                    continue
+                title, city = clean(link[3]), ';'.join(map(clean, cities))
+                if relevant(title, city, cfg) and kind(title) in cfg['kinds']:
+                    yield dict(company='Siemens', title=title, id=link[2], city=city,
+                               country='DE', url=href, detail=href)
         links = re.findall(r'<a\b[^>]*href="([^"]+folderOffset=\d+[^"]*)"[^>]*>(.*?)</a>', body, re.S)
         url = next((urljoin(url, html.unescape(href)) for href, label in links
                     if clean(label).lower().startswith('next')), '')
@@ -168,6 +173,18 @@ def chinahr(cfg):
 
 def enrich(j):
     url = j.pop('detail')
+    if url.startswith('https://jobs.siemens.com/'):
+        body = get(url)
+        link = re.search(r'href="(https://jobs\.siemens\.com/[^"]*/ApplicationMethods\?folderId=(\d+))"', body)
+        if link and link[2] == j['id']:
+            j['url'] = link[1]
+        elif match('no longer available|position has been filled|nicht mehr verfügbar', body):
+            j['active'] = False
+        else:
+            j['checks'] = ['请核对申请入口']
+        if 'Office/Site only' in body:
+            j['remote'] = False
+        return
     if 'www.chinahr.com/' in url:
         detail = initial(url)['PositionDetail']['dataDetail']
         info = detail['jobInfo']

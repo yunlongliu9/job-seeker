@@ -118,3 +118,18 @@ class Email(unittest.TestCase):
         jobs, _ = inbox.scan(notify.account(TEST), cfg, *window(TODAY, cfg['timezone']), self.fail)
         self.assertEqual(len(jobs), 1)
         self.assertTrue(all(c.kwargs['readonly'] for c in client.select.call_args_list))
+
+class DirectLink(unittest.TestCase):
+    def test_siemens_link_matches_post(self):
+        from seeker.sources import enrich
+        link = 'https://jobs.siemens.com/en_US/externaljobs/ApplicationMethods?folderId=12345'
+        detail = 'https://jobs.siemens.com/en_US/externaljobs/JobDetail/12345'
+        with patch('seeker.sources.get', return_value=f'Office/Site only <a href="{link}">Apply</a>'):
+            j = dict(detail=detail, id='12345', url=detail)
+            enrich(j)
+            self.assertFalse(j['remote'])
+            self.assertEqual(j['url'], link)
+            j = dict(detail=detail, id='23456', url=detail)
+            enrich(j)
+            self.assertEqual(j['url'], detail)
+            self.assertTrue(j['checks'])
