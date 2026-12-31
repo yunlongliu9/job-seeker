@@ -11,7 +11,7 @@ from datetime import date, datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from . import mail, sources
+from . import inbox, mail, notify, sources
 from .core import company_key, identities, select, title_key, window
 from .report import render
 
@@ -112,7 +112,8 @@ def run():
     raw = os.getenv('JOB_CONFIG') or ''
     token = os.getenv('GMAIL_OAUTH') or ''
     secret = (os.getenv('REPORT_PASSWORD') or '').encode()
-    private = bool(raw or token or args.input or secret)
+    delivery = notify.account(os.environ['JOB_MAIL']) if hosted and os.getenv('JOB_MAIL') else None
+    private = bool(raw or token or args.input or secret) and (not delivery or bool(secret))
     if hosted and private and (len(secret) < 16 or b'\n' in secret or b'\r' in secret):
         raise ValueError('Private report needs a password of 16+ characters')
     if hosted and args.input:
@@ -134,11 +135,15 @@ def run():
     if not args.offline:
         rows.extend(sources.collect(cfg, warn))
     credentials = token or (not hosted and Path('private/gmail.json').exists())
-    use_mail = not args.offline and bool(credentials) and cfg.get('gmail', market == 'DE')
+    imap = delivery if delivery and delivery[2] and not credentials else None
+    use_mail = not args.offline and bool(credentials or imap) and cfg.get('gmail', market == 'DE')
     if use_mail:
         try:
-            creds = json.loads(token) if token else load(Path('private/gmail.json'), {})
-            alerts, history = mail.scan(creds, cfg, start, end, warn)
+            if imap:
+                alerts, history = inbox.scan(imap, cfg, start, end, warn)
+            else:
+                creds = json.loads(token) if token else load(Path('private/gmail.json'), {})
+                alerts, history = mail.scan(creds, cfg, start, end, warn)
             rows.extend(alerts)
         except Exception as exc:
             warn('Gmail', type(exc).__name__)
@@ -146,7 +151,10 @@ def run():
         raise ValueError('No input source')
     file = Path('state') / (market + '.json')
     seen = {k: v for k, v in load(file, {}).items() if day.toordinal() - v[0] <= 60}
-    jobs = shortlist(rows, cfg, day, history, seen, secret, warn, args.all)
+    state_key = secret
+    if delivery and not state_key:
+        state_key = hmac.new(delivery[1].encode(), b'job-seeker:state:v1', hashlib.sha256).digest()
+    jobs = shortlist(rows, cfg, day, history, seen, state_key, warn, args.all)
     note = ('已尝试匹配 Gmail 最近 60 天申请记录。' if use_mail else
             '未接入个人邮箱，仅按来源和已配置的记录去重。')
     md, dashboard = render(jobs, cfg, day, warnings, note)
@@ -154,6 +162,9 @@ def run():
     save(target, dashboard)
     save(target.with_suffix('.md'), md)
     if hosted:
+        if delivery:
+            save(notify.OUTBOX, json.dumps(notify.digest(jobs, market, day, warnings, note)))
+            md = '个人报告仅通过邮件提供。请查看发送步骤的状态。'
         if private:
             encrypt(target, secret)
             md = '个人报告已加密，请下载本次运行的 artifact。'

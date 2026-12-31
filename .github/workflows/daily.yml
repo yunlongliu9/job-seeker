@@ -1,5 +1,8 @@
 name: Job Seeker
 on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/daily.yml', 'seeker/notify.py']
   schedule:
     - cron: '0 9 * * *'
       timezone: Europe/Berlin
@@ -14,7 +17,7 @@ on:
         default: DE
       repeat:
         type: boolean
-        description: Include previously shown matches
+        description: Include previous matches and allow resending today
         default: false
 permissions:
   contents: read
@@ -23,6 +26,7 @@ jobs:
     if: >-
       github.ref == 'refs/heads/main' &&
       (github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'push' && contains(github.event.head_commit.message, '[digest-check]')) ||
       (github.event.schedule == '0 9 * * *' && contains(vars.JOB_MARKETS || 'DE', 'DE')) ||
       (github.event.schedule == '0 9 * * 0-6' && contains(vars.JOB_MARKETS, 'CN')))
     concurrency:
@@ -34,7 +38,7 @@ jobs:
       - name: Choose scheduled market
         id: choose
         env:
-          REQUESTED: ${{ inputs.market }}
+          REQUESTED: ${{ inputs.market || (github.event_name == 'push' && 'DE') || '' }}
           ENABLED: ${{ vars.JOB_MARKETS || 'DE' }}
         run: |
           python3 - <<'PY'
@@ -57,12 +61,15 @@ jobs:
       - if: steps.choose.outputs.market
         id: mode
         env:
+          DELIVERY: ${{ secrets.JOB_MAIL }}
           PASSWORD: ${{ secrets.REPORT_PASSWORD }}
           CONFIG: ${{ secrets.JOB_CONFIG }}
           GMAIL: ${{ secrets.GMAIL_OAUTH }}
         run: |
           mode=public
-          if [[ -n "$PASSWORD$CONFIG$GMAIL" ]]; then
+          if [[ -n "$DELIVERY" && -z "$PASSWORD" ]]; then
+            mode=mail
+          elif [[ -n "$PASSWORD$CONFIG$GMAIL" ]]; then
             mode=private
             if [[ ${#PASSWORD} -lt 16 ]]; then echo "Set REPORT_PASSWORD first"; exit 1; fi
           fi
@@ -77,6 +84,7 @@ jobs:
       - if: steps.choose.outputs.market
         id: report
         env:
+          JOB_MAIL: ${{ secrets.JOB_MAIL }}
           JOB_CONFIG: ${{ secrets.JOB_CONFIG }}
           REPORT_PASSWORD: ${{ secrets.REPORT_PASSWORD }}
           GMAIL_OAUTH: ${{ secrets.GMAIL_OAUTH }}
@@ -85,7 +93,17 @@ jobs:
         run: |
           args=()
           if [[ "$REPEAT" == true ]]; then args+=(--all); fi
+          if [[ "$GITHUB_EVENT_NAME" == push && -z "$JOB_MAIL" ]]; then args+=(--preview); fi
           python3 -m seeker --market "$MARKET" "${args[@]}"
+      - name: Send digest to the account owner
+        id: email
+        if: >-
+          !cancelled() && steps.choose.outputs.market &&
+          (steps.report.outcome == 'success' || steps.report.outcome == 'failure')
+        env:
+          JOB_MAIL: ${{ secrets.JOB_MAIL }}
+          REPEAT: ${{ inputs.repeat }}
+        run: python3 -m seeker.notify
       - if: always() && steps.report.outcome == 'success' && steps.mode.outputs.kind == 'private'
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
@@ -100,7 +118,10 @@ jobs:
           path: output/*.html
           if-no-files-found: error
           retention-days: 7
-      - if: steps.choose.outputs.market
+      - if: >-
+          !cancelled() && steps.report.outcome == 'success' &&
+          (steps.email.outputs.sent == 'yes' ||
+          (github.event_name != 'push' && steps.mode.outputs.kind != 'mail' && steps.email.outputs.disabled == 'yes' && success()))
         uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: state

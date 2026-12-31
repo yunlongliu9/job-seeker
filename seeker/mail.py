@@ -16,7 +16,7 @@ from .core import company_key, direct, match, norm, title_key, contains, TECH
 ROOT = 'https://gmail.googleapis.com/gmail/v1/users/me/messages'
 APPLICATION = (r'ihre[rn]? bewerbung|deine[rn]? bewerbung|eingangsbestätigung|bewerbung (als|um|für)|'
                r'absage|vorstellungsgespräch|your application|application (received|for|to|submitted)|'
-               r'applied to|interview invitation|thank you for applying|bewerbungseingang|投递成功|申请成功|面试邀请|简历已投递|未通过')
+               r'applied to|interview invitation|thank you for applying|bewerbungseingang|投递成功|申请成功|面试邀请|简历已投递|未通过|感谢您的申请|有关近期申请|感谢您申请')
 HISTORY = ('{in:sent in:drafts subject:Bewerbung subject:Bewerbungseingang subject:Absage '
            'subject:Eingangsbestätigung subject:Vorstellungsgespräch subject:application '
            'subject:interview subject:applied subject:applying subject:投递 subject:申请 subject:面试}')
@@ -156,6 +156,8 @@ def alerts(lines, cfg):
 
 
 def evidence(subject, sender, lines, labels):
+    if subject.startswith('[Job Seeker]'):
+        return
     sample = ' '.join(lines)[:3500]
     if not (match(APPLICATION, subject + ' ' + sample[:450]) or
             (set(labels) & {'SENT', 'DRAFT'} and match('bewerbung|application|申请|投递', subject))):
@@ -169,7 +171,7 @@ def evidence(subject, sender, lines, labels):
 def applied(j, records):
     org, title = company_key(j['company']), title_key(j['title'])
     for body, titles, short in records:
-        if not org or org not in body:
+        if not org or (org not in body and not (org == 'siemens' and '西门子' in body)):
             continue
         if title in titles or (j.get('id') and len(str(j['id'])) >= 4 and str(j['id']) in body):
             return True
@@ -198,6 +200,8 @@ def scan(credentials, cfg, start, end, warn):
             row = google(ROOT + '/' + mid + '?format=raw', token)
             when = int(row['internalDate'])
             subject, sender, lines = parse(base64.urlsafe_b64decode(row['raw'] + '==='))
+            if subject.startswith('[Job Seeker]'):
+                return [], None
             record = evidence(subject, sender, lines, row.get('labelIds', [])) if when >= since * 1000 else None
             if record or not (start * 1000 <= when < end * 1000):
                 return [], record

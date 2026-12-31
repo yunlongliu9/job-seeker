@@ -1,20 +1,37 @@
 # Job Seeker
 
-Python 3.11+ 的求职筛选器。用 GitHub Actions 定时扫描，或在本机运行。公共数据模式不需要 API Key。不发送邮件，不提交简历。中国按企业背景分组，其他地区使用统一岗位列表。
+Python 3.11+ 的求职筛选器。用 GitHub Actions 定时扫描，或在本机运行。公共数据模式不需要 API Key。可将结果邮件发给自己，不会向企业发信或提交简历。中国按企业背景分组，其他地区使用统一岗位列表。
 
 [运行 Job Seeker](../../actions/workflows/daily.yml) · [筛选配置](settings.json) · [个人配置示例](examples/config.json) · [测试](../../actions/workflows/test.yml)
+
+## 每日邮件
+
+仅需一个 Actions Secret。先开启 Google 两步验证，在 [Google 应用专用密码](https://myaccount.google.com/apppasswords) 创建 Job Seeker 专用密码。在原仓库 [Actions Secrets](../../settings/secrets/actions) 新增名为 `JOB_MAIL` 的 Secret。值为以下两行（替换占位符），可选第三行。
+
+```text
+自己的完整 Gmail 地址
+Google 生成的 16 位应用专用密码
+SCAN
+```
+
+- 前两行用于通过 Gmail 加密 SMTP 将报告发给同一账户。仅填这两行时，不通过应用密码读取邮箱。
+- 希望同时扫描德国招聘提醒和最近 60 天的投递记录，可在第三行填写大写 SCAN 以授权 IMAP 只读扫描。程序使用只读文件夹和 BODY.PEEK，不改已读状态。若另设 GMAIL_OAUTH 则优先用只读 API。中国模式默认不读邮箱。
+- 应用专用密码本身不是仅发信权限。务必信任仓库写入者，绝不把密码粘贴到代码、Issues、对话或运行参数。停用时在 Google 账户撤销该密码并删除 Secret。
+- 保存后等下次定时运行，或手动 Run workflow 测试。邮件正文直接列出岗位和链接。没有新增也发简报，部分来源失败会标明影响。投递步骤显示 Gmail accepted 表示服务器接收，请再确认收件箱。
+- 邮件模式下不公开报告。默认只发邮件，不上传附件。额外设置 REPORT_PASSWORD 才将加密副本作为 artifact 保存。报告生成和邮件发送分步执行。服务器未接受邮件时不更新跨日去重缓存。发送结果不确定时先查已发送邮件，再决定是否手动重跑。
+- 同一市场当天成功后再次运行默认不重发，repeat 会强制重发并包含过去展示的结果。记录依赖 Actions 缓存，清理缓存或切换模式后可能重发。不需要任何模型 API。
 
 ## GitHub 上直接运行
 
 1. 在 Actions → Job Seeker → Run workflow 选 main、DE 或 CN。勾选 repeat 可以重新列出最近展示过的岗位，仍会排除能识别的已投岗位。
-2. 打开运行页面，在 Summary 看两列表格。Artifacts 中下载 HTML 报告，解压后可离线搜关键词、选城市、点击岗位。报告保留 7 天。
+2. 未使用私人模式时，在 Summary 看两列表格，或从 Artifacts 下载 HTML 报告。报告保留 7 天，解压后可离线搜索、按城市筛选和打开岗位。
 3. 每天当地 09:00，包括周末。初始仅开启德国。要切换国家，在 Settings → Secrets and variables → Actions → Variables 添加仓库变量 **JOB_MARKETS**，填 DE、CN 或 DE,CN。德国用 Europe/Berlin，中国用 Asia/Shanghai。GitHub 可能延迟启动，停用的市场在运行记录中显示 skipped。公开仓库长时间无活动可能暂停定时任务。
 
-**本仓库公开。** 默认报告是公共职位样本，任何人都可以看，不含个人申请状态。不要在仓库、工单、Actions 输入或运行日志填写个人信息。设置以下任意 Secret 后，运行页面只显示状态，报告变成加密 HTML。用浏览器打开下载的 .locked.html，在本机输入密码。密码遗失不能恢复。仅打开自己信任的运行产物。
+**本仓库公开。** 默认报告是公共职位样本，任何人都可以看，不含个人申请状态。不要在仓库、工单、Actions 输入或运行日志填写个人信息。启用私人模式后，运行页面只显示状态。若有加密副本，用浏览器打开下载的 .locked.html，在本机输入密码。密码遗失不能恢复。仅打开自己信任的运行产物。
 
 | GitHub Actions Secret | 内容 |
 |---|---|
-| REPORT_PASSWORD | 私人模式必需。先设置独立的随机长密码，至少 16 个字符。 |
+| REPORT_PASSWORD | 未配置 JOB_MAIL 的私人模式必需。设置独立的随机长密码，至少 16 个字符。 |
 | JOB_CONFIG | 私有 JSON，结构见 examples/config.json，按国家覆盖公开默认值。不用重复所有字段。 |
 | GMAIL_OAUTH | 可选。只读授权后生成的 private/gmail.json 完整内容。中国默认不调用 Gmail。 |
 
@@ -65,7 +82,7 @@ JOB_CONFIG='{"CN":{"areas":["合肥","上海/浦东新区","江苏省"],"degree"
 
 ## 可选 Gmail 只读接入
 
-原 ChatGPT 定时任务继续使用 [workflow.md](workflow.md) 以及它自己的连接授权。GitHub 无权继承该授权，也不负责原任务的邮件投递、Drive 或 FAU 专项监控。不要把 ChatGPT 凭据交给 GitHub。
+[workflow.md](workflow.md) 仅用于旧版 ChatGPT 任务。GitHub 不继承连接授权，不向企业投递，不访问 Drive，也不单独巡检 FAU 课题组。只读 OAuth 与 SCAN 二选一即可。
 
 1. 在自己的 Google Cloud 项目启用 Gmail API，配置 OAuth 同意屏幕及测试用户，创建桌面应用客户端。将下载的 JSON 放在 private/ 下。
 2. 在自己的电脑运行 `python3 -m seeker.oauth private/client.json`，浏览器完成一次只读授权。生成 private/gmail.json 后本地 DE 自动读取。外部应用测试状态下刷新令牌可能很快过期。
@@ -78,3 +95,5 @@ JOB_CONFIG='{"CN":{"areas":["合肥","上海/浦东新区","江苏省"],"degree"
 - [调度及加密报告](.github/workflows/daily.yml) · [采集](seeker/sources.py) · [筛选](seeker/core.py) · [邮箱](seeker/mail.py) · [报告](seeker/report.py)
 - [本地输入样例](examples/jobs.jsonl)每行一个对象，至少提供 country、company、title、city、url。可补充 id、kind、owner、deadline、description、requires、remote、active。多地用分号分隔。只导入可信的具体 HTTPS 岗位入口。
 - CI 在推送与 PR 上跑离线测试。main 提交信息带 [live-check] 时额外对德国及中国公开来源做只读预演，不读取私密信息，不更新历史。
+
+维护者可在 main 上更新 daily.yml 或 notify.py 且提交信息含 [digest-check] 时触发一次德国日报检查。未配置 JOB_MAIL 时只预演，不推进去重缓存。
