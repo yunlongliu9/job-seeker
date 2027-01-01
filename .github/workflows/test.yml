@@ -25,3 +25,26 @@ jobs:
         with:
           persist-credentials: false
       - run: python3 -m seeker --market ${{ matrix.market }} --preview
+  delta:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[yrd-check]')
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Check merged public feeds without email or delivery history
+        run: |
+          GITHUB_STEP_SUMMARY="$RUNNER_TEMP/preview.md" python3 -m seeker --market DE --yrd --preview
+          python3 - <<'PY'
+          from pathlib import Path
+          md = next(Path('output').glob('DE-*.md')).read_text()
+          assert '德国与长三角外企' in md
+          assert not Path('state/DE.json').exists() and not Path('private/digest.json').exists()
+          for section in md.split('## ')[1:]:
+              print(section.splitlines()[0], section.count('[直接申请]'))
+          for line in md.splitlines():
+              if line.startswith('部分数据未能核实'):
+                  print(line)
+          PY

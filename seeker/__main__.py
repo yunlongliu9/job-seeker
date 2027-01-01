@@ -1,5 +1,6 @@
 """Run a daily batch. Private data never enters the public Actions summary."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import hmac
 import json
@@ -11,7 +12,7 @@ from datetime import date, datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from . import inbox, mail, notify, sources
+from . import inbox, mail, notify, sources, yrd
 from .core import company_key, identities, select, title_key, window
 from .report import render
 
@@ -37,9 +38,19 @@ def config(market, custom):
     return cfg
 
 
+def delta_config(custom):
+    cfg = yrd.profile(config('CN', custom), load(ROOT / 'settings.json', {})['YRD'], custom.get('YRD', {}))
+    if not isinstance(cfg.get('sources'), list):
+        raise ValueError('Expected YRD sources')
+    return cfg
+
+
 def excluded(j, records):
     for record in records:
-        if company_key(j['company']) != company_key(record['company']):
+        if j.get('region') == 'YRD':
+            if yrd.key(record['company']) not in {yrd.key(s) for s in j['aliases']}:
+                continue
+        elif company_key(j['company']) != company_key(record['company']):
             continue
         if not record.get('id') and not record.get('title'):
             return True
@@ -75,7 +86,7 @@ def shortlist(rows, cfg, day, history, seen, secret, warn, repeat=False):
 
 
 def import_rows(path, warn):
-    for line in path.read_text(encoding='utf-8-sig').splitlines():
+    for line in path.read_text(encoding='utf-8-sig').split('\n'):
         if line.strip():
             try:
                 yield json.loads(line)
@@ -99,6 +110,7 @@ def run():
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--market', default='DE', type=str.upper)
+    parser.add_argument('--yrd', action='store_true', help='include Yangtze Delta foreign companies with DE, or limit CN to this scope')
     parser.add_argument('--date', type=date.fromisoformat, help='local date ending at 09:00')
     parser.add_argument('--input', type=Path, action='append', default=[])
     parser.add_argument('--offline', action='store_true', help='use JSONL only')
@@ -120,6 +132,11 @@ def run():
         raise ValueError('No file inputs in hosted mode')
     custom = json.loads(raw) if raw else ({} if hosted else load(Path('private/config.json'), {}))
     cfg = config(market, custom)
+    delta = None
+    if args.yrd and market == 'CN':
+        cfg = delta_config(custom)
+    elif args.yrd and market != 'DE':
+        parser.error('--yrd requires DE or CN')
     day = args.date or datetime.now(ZoneInfo(cfg['timezone'])).date()
     start, end = window(day, cfg['timezone'])
     warnings = set()
@@ -127,27 +144,50 @@ def run():
     def warn(source, code):
         warnings.add(source + ' (' + code + ')')
 
+    def delta_warn(source, code):
+        warn('长三角 · ' + source, code)
+
+    if args.yrd and market == 'DE':
+        try:
+            delta = delta_config(custom)
+            cfg['supplement'] = delta
+        except Exception as exc:
+            delta_warn('配置', type(exc).__name__)
+
     rows, history = [], []
     for path in args.input:
         rows.extend(import_rows(path, warn))
     for row in cfg.get('jobs', []):
         rows.append(row)
-    if not args.offline:
-        rows.extend(sources.collect(cfg, warn))
-    credentials = token or (not hosted and Path('private/gmail.json').exists())
-    imap = delivery if delivery and delivery[2] and not credentials else None
-    use_mail = not args.offline and bool(credentials or imap) and cfg.get('gmail', market == 'DE')
-    if use_mail:
-        try:
-            if imap:
-                alerts, history = inbox.scan(imap, cfg, start, end, warn)
-            else:
-                creds = json.loads(token) if token else load(Path('private/gmail.json'), {})
-                alerts, history = mail.scan(creds, cfg, start, end, warn)
-            rows.extend(alerts)
-        except Exception as exc:
-            warn('Gmail', type(exc).__name__)
-    if not args.input and not cfg.get('jobs') and not use_mail and (args.offline or not cfg['sources']):
+    # Read each Gmail message once for both sections. A broken or slow
+    # secondary feed cannot discard the primary list or its delivery state.
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        future = None
+        if delta:
+            rows.extend(delta.get('jobs', []))
+            if not args.offline:
+                future = pool.submit(list, sources.collect(delta, delta_warn))
+        if not args.offline:
+            rows.extend(sources.collect(cfg, warn))
+        credentials = token or (not hosted and Path('private/gmail.json').exists())
+        imap = delivery if delivery and delivery[2] and not credentials else None
+        use_mail = not args.offline and bool(credentials or imap) and cfg.get('gmail', market == 'DE')
+        if use_mail:
+            try:
+                if imap:
+                    alerts, history = inbox.scan(imap, cfg, start, end, warn)
+                else:
+                    creds = json.loads(token) if token else load(Path('private/gmail.json'), {})
+                    alerts, history = mail.scan(creds, cfg, start, end, warn)
+                rows.extend(alerts)
+            except Exception as exc:
+                warn('Gmail', type(exc).__name__)
+        if future:
+            try:
+                rows.extend(future.result())
+            except Exception as exc:
+                delta_warn('采集', type(exc).__name__)
+    if not rows and not args.input and not cfg.get('jobs') and not use_mail and (args.offline or not cfg['sources']):
         raise ValueError('No input source')
     file = Path('state') / (market + '.json')
     seen = {k: v for k, v in load(file, {}).items() if day.toordinal() - v[0] <= 60}
@@ -155,15 +195,23 @@ def run():
     if delivery and not state_key:
         state_key = hmac.new(delivery[1].encode(), b'job-seeker:state:v1', hashlib.sha256).digest()
     jobs = shortlist(rows, cfg, day, history, seen, state_key, warn, args.all)
+    if delta:
+        try:
+            delta_rows = [j for j in rows if isinstance(j, dict) and str(j.get('country')).upper() == 'CN']
+            jobs.extend(shortlist(delta_rows, delta, day, history, seen, state_key, delta_warn, args.all))
+        except Exception as exc:
+            delta_warn('筛选', type(exc).__name__)
     note = ('已尝试匹配 Gmail 最近 60 天申请记录。' if use_mail else
             '未接入个人邮箱，仅按来源和已配置的记录去重。')
+    if args.yrd:
+        note += ' 长三角按沪苏浙皖工作地和企业集团背景筛选，德企优先。'
     md, dashboard = render(jobs, cfg, day, warnings, note)
     target = Path('output') / f'{market}-{day}.html'
     save(target, dashboard)
     save(target.with_suffix('.md'), md)
     if hosted:
         if delivery:
-            save(notify.OUTBOX, json.dumps(notify.digest(jobs, market, day, warnings, note)))
+            save(notify.OUTBOX, json.dumps(notify.digest(jobs, market, day, warnings, note, args.yrd)))
             md = '个人报告仅通过邮件提供。请查看发送步骤的状态。'
         if private:
             encrypt(target, secret)

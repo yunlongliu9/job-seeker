@@ -14,7 +14,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 from .core import direct, OWNERS
-from .report import group, label
+from .report import group, label, sections as section_names
 
 OUTBOX = Path('private/digest.json')
 
@@ -32,15 +32,14 @@ def account(raw):
     return address, password, len(lines) == 3
 
 
-def digest(jobs, market, day, warnings, note):
+def digest(jobs, market, day, warnings, note, delta=False):
     # Only export the displayed fields, never mail bodies, CVs or profile data.
-    groups = list(OWNERS) if market == 'CN' else ['企业岗位', '科研岗位']
     sections = []
-    for name in groups + ['待核实']:
-        rows = [(label(j), j['url']) for j in jobs if group(j, market) == name]
+    for name in section_names(market, delta):
+        rows = [(label(j), j['url']) for j in jobs if group(j, market, delta) == name]
         if rows:
             sections.append((name, rows))
-    return dict(market=market, day=day.isoformat(), sections=sections,
+    return dict(market=market, day=day.isoformat(), sections=sections, delta=delta,
                 warnings=sorted(warnings), note=note)
 
 
@@ -48,7 +47,9 @@ def message(report, address):
     market = report['market']
     day = date.fromisoformat(report['day'])
     name = {'DE': '德国', 'CN': '中国'}[market]
-    pending = sum(len(rows) for key, rows in report['sections'] if key == '待核实')
+    if report.get('delta'):
+        name = '德国与长三角外企' if market == 'DE' else '长三角外企'
+    pending = sum(len(rows) for key, rows in report['sections'] if key.endswith('待核实'))
     count = sum(len(rows) for key, rows in report['sections']) - pending
     status = '部分来源异常' if report['warnings'] else f'{count} 个匹配'
     if pending:

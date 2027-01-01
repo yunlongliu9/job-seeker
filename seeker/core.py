@@ -5,6 +5,8 @@ from datetime import date, datetime, time, timedelta
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from zoneinfo import ZoneInfo
 
+from . import yrd
+
 OWNERS = ('国企背景', '私企背景', '外企')
 DEGREES = ['不限', '高中', '大专', '本科', '硕士', '博士']
 TECH = (r'cloud|distributed|verteilte|middleware|backend|back.end|full.?stack|software|'
@@ -26,6 +28,7 @@ ALIASES = {
     '福州': ['Fuzhou'], '郑州': ['Zhengzhou'], '沈阳': ['Shenyang'], '东莞': ['Dongguan'],
     '芜湖': ['Wuhu'], '常州': ['Changzhou'], '南昌': ['Nanchang'],
 }
+ALIASES.update({name: forms.split("|") for name, forms in yrd.PLACES.items()})
 REGIONS = {
     '河北': '石家庄 唐山 秦皇岛 邯郸 邢台 保定 张家口 承德 沧州 廊坊 衡水 雄安',
     '山西': '太原 大同 阳泉 长治 晋城 朔州 晋中 运城 忻州 临汾 吕梁',
@@ -100,6 +103,8 @@ def in_area(area, location, cfg):
         return all(in_area(part, location, cfg) for part in area.split('/'))
     key = area.removesuffix('省')
     extra = cfg.get('regions', {}).get(key, REGIONS.get(key, '').split())
+    if cfg.get('yrd'):
+        extra = extra + yrd.EXTRA.get(key, '').split()
     citypart = re.split(r'[区县]', location, 1)[0].split('市', 1)[0]
     return contains(area, location) or any(contains(c, citypart) for c in extra)
 
@@ -143,7 +148,12 @@ def identities(j):
         keys.add('id:' + org + ':' + norm(j['id']))
     if j.get('title') and j.get('city'):
         city = next((name for name in ALIASES if contains(name, j['city'])), j['city'])
-        keys.add('job:' + org + ':' + title_key(j['title']) + ':' + norm(city))
+        title = j['title']
+        if j.get('region') == 'YRD':
+            names = [city, *ALIASES.get(city, [])]
+            for name in names:
+                title = re.sub(r'\s*[-–—,，]\s*' + re.escape(name) + r'\s*$', '', title, flags=re.I)
+        keys.add('job:' + org + ':' + title_key(title) + ':' + norm(city))
     return keys
 
 
@@ -187,14 +197,30 @@ def minimums(text):
     return req
 
 
-def eligibility(j, cfg):
-    req = minimums(j['title'] + '\n' + j.get('description', ''))
+def eligibility(j, cfg, day=None):
+    if cfg.get('yrd'):
+        text, extra = yrd.requirements(j)
+        req = minimums(text)
+        if 'years' in req and 'years' in extra:
+            extra['years'] = max(req['years'], extra['years'])
+        req.update(extra)
+    else:
+        req = minimums(j['title'] + '\n' + j.get('description', ''))
     if j['kind'] in ('student', 'research'):
         req['student'] = True
     if j['kind'] == 'campus':
         req['fresh'] = True
     req.update(j.get('requires', {}))
     pending = []
+    if cfg.get('yrd') and day:
+        if req.get('cohorts') and not cfg.get('graduation') and max(req['cohorts']) < day.year:
+            return None
+        if req.pop('major_check', False):
+            pending.append('专业是否符合')
+        if (j['kind'] == 'regular' and 'years' not in req and not req.get('fresh')
+                and not req.get('student') and not req.get('cohorts') and not req.get('graduation_month')
+                and not match(r'junior|entry.level|无需经验|经验不限|no (?:prior )?experience', j['title'])):
+            pending.append('工作经验要求')
     for field, value in req.items():
         have = cfg.get(field)
         if field == 'cohorts':
@@ -204,10 +230,20 @@ def eligibility(j, cfg):
                 return None
             continue
         if have is None:
-            pending.append({'degree': '最低学历', 'years': '工作年限', 'cohorts': '毕业年份',
+            if field == 'graduation_month':
+                pending.append('最迟毕业月份 ' + value[1] if value[0] == '0000-01'
+                               else '毕业月份 ' + ' 至 '.join(value))
+                continue
+            if field == 'months':
+                pending.append(f'实习至少 {value} 个月')
+                continue
+            if field == 'days_per_week':
+                pending.append(f'每周至少 {value} 天')
+                continue
+            pending.append({'degree': '最低学历', 'studying': '在读学历', 'years': '工作年限', 'cohorts': '毕业年份',
                             'student': '在读资格', 'fresh': '应届资格', 'majors': '专业',
                             'skills': '必备技能', 'graduation_month': '毕业月份', 'days_per_week': '每周到岗天数', 'months': '实习月数'}.get(field, field) + ' ' + ('、'.join(map(str, value)) if isinstance(value, list) else ('必需' if value is True else str(value))))
-        elif field == 'degree':
+        elif field in ('degree', 'studying'):
             if DEGREES.index(have) < DEGREES.index(value):
                 return None
         elif field in ('years', 'days_per_week', 'months'):
@@ -238,6 +274,11 @@ def select(raw, cfg, day):
         return
     if j.get('active') is False or match(r'mercedes[ -]?benz', j['company']):
         return
+    if cfg.get('yrd'):
+        if not yrd.classify(j, cfg):
+            return
+        if cfg.get('entry_level') and j.get('experienced'):
+            return
     title = j['title']
     j['kind'] = j.get('kind') or kind(title)
     if j['kind'] not in cfg['kinds'] or match(r'help\s?desk|first.level.support|abschlussarbeit|thesis|学位论文', title):
@@ -266,12 +307,12 @@ def select(raw, cfg, day):
         return
     if cfg.get('entry_level') and match(r'资深|高级|专家|总监|经理|负责人|团队主管|架构师|\b(senior|staff|principal|head of|director|manager|lead)\b', title):
         return
-    if not (match(TECH, title) or (not secondary and match(LOCAL, title))
+    if not (cfg.get('yrd') or match(TECH, title) or (not secondary and match(LOCAL, title))
             or any(norm(k) in norm(title) for k in cfg.get('keywords', []) if norm(k))):
         return
     if any(norm(k) in norm(title) for k in cfg.get('exclude_keywords', []) if norm(k)):
         return
-    pending = eligibility(j, cfg)
+    pending = eligibility(j, cfg, day)
     if pending is None:
         return
     if munich and j.get('remote') is not True:
@@ -284,8 +325,14 @@ def select(raw, cfg, day):
         j['owner'] = owner
     else:
         j.pop('owner', None)
+        j.pop('region', None)
     if j['kind'] == 'intern' and not j.get('requires', {}).get('student') and cfg.get('student') is False:
         pending.append('是否接受非在校生')
+    if cfg.get('yrd'):
+        j['city'] = yrd.display_place(j['city'])
     j['pending'] = pending + j.get('checks', [])
     j['rank'] = (secondary, bool(j['pending']), j.get('source') == 'mail', j['company'], title)
+    if cfg.get('yrd'):
+        j['rank'] = (not j['german'], bool(j['pending']), j.get('source') == 'mail',
+                     j['kind'] == 'regular', j['company'], title, j['city'], j['url'])
     return j

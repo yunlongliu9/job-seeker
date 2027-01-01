@@ -15,7 +15,7 @@ SCAN
 ```
 
 - 前两行用于通过 Gmail 加密 SMTP 将报告发给同一账户。仅填这两行时，不通过应用密码读取邮箱。
-- 希望同时扫描德国招聘提醒和最近 60 天的投递记录，可在第三行填写大写 SCAN 以授权 IMAP 只读扫描。程序使用只读文件夹和 BODY.PEEK，不改已读状态。IMAP 用标准日期查询、按内部时间筛选并在本地匹配多语言标题。若另设 GMAIL_OAUTH 则优先用只读 API。中国模式默认不读邮箱。
+- 希望同时扫描德国招聘提醒和最近 60 天的投递记录，可在第三行填写大写 SCAN 以授权 IMAP 只读扫描。程序使用只读文件夹和 BODY.PEEK，不改已读状态。IMAP 用标准日期查询、按内部时间筛选并在本地匹配多语言标题。若另设 GMAIL_OAUTH 则优先用只读 API。独立 CN 模式默认不读邮箱。合并日报复用同一次邮箱读取，分别提取两地岗位、核对同一份申请历史。
 - 应用专用密码本身不是仅发信权限。务必信任仓库写入者，绝不把密码粘贴到代码、Issues、对话或运行参数。停用时在 Google 账户撤销该密码并删除 Secret。
 - 保存后等下次定时运行，或手动 Run workflow 测试。邮件正文直接列出岗位和链接。没有新增也发简报，部分来源失败会标明影响。投递步骤显示 Gmail accepted 表示服务器接收，请再确认收件箱。
 - 邮件模式下不公开报告。默认只发邮件，不上传附件。额外设置 REPORT_PASSWORD 才将加密副本作为 artifact 保存。报告生成和邮件发送分步执行。服务器未接受邮件时不更新跨日去重缓存。发送结果不确定时先查已发送邮件，再决定是否手动重跑。
@@ -25,7 +25,7 @@ SCAN
 
 1. 在 Actions → Job Seeker → Run workflow 选 main、DE 或 CN。勾选 repeat 可以重新列出最近展示过的岗位，仍会排除能识别的已投岗位。
 2. 未使用私人模式时，在 Summary 看两列表格，或从 Artifacts 下载 HTML 报告。报告保留 7 天，解压后可离线搜索、按城市筛选和打开岗位。
-3. 每天当地 09:00，包括周末。初始仅开启德国。要切换国家，在 Settings → Secrets and variables → Actions → Variables 添加仓库变量 **JOB_MARKETS**，填 DE、CN 或 DE,CN。德国用 Europe/Berlin，中国用 Asia/Shanghai。调度按 UTC 触发，用当地日期和时区判断是否已到 09:00，德国夏令时自动切换。GitHub 可能延迟启动。09:00 后还有若干补跑机会，若缓存标记显示当日已送达，会在扫描前退出。公开仓库长时间无活动可能暂停定时任务。
+3. 每天当地 09:00，包括周末。默认只启用 DE 这一份合并日报，含德国与长三角外企。要切换国家，在 Settings → Secrets and variables → Actions → Variables 添加仓库变量 **JOB_MARKETS**，填 DE、CN 或 DE,CN。DE 以 Europe/Berlin 为准，CN 独立全国报告以 Asia/Shanghai 为准。DE,CN 会分别投递两封，独立缓存可能导致两份报告有交集。只需要合并日报时无需添加 CN。调度按 UTC 触发，用当地日期和时区判断是否已到 09:00，德国夏令时自动切换。GitHub 可能延迟启动。09:00 后还有若干补跑机会，若缓存标记显示当日已送达，会在扫描前退出。公开仓库长时间无活动可能暂停定时任务。
 
 **本仓库公开。** 默认报告是公共职位样本，任何人都可以看，不含个人申请状态。不要在仓库、工单、Actions 输入或运行日志填写个人信息。启用私人模式后，运行页面只显示状态。若有加密副本，用浏览器打开下载的 .locked.html，在本机输入密码。密码遗失不能恢复。仅打开自己信任的运行产物。
 
@@ -42,7 +42,8 @@ SCAN
 无需安装 Python 第三方库。使用带 IANA 时区数据的 Python，Windows 缺少数据时安装 tzdata。仅托管加密和加密测试需要 Node.js 22+。
 
 ```bash
-python3 -m seeker --market DE
+python3 -m seeker --market DE --yrd
+python3 -m seeker --market CN --yrd --preview
 python3 -m seeker --market CN --all
 python3 -m seeker --market CN --offline --input examples/jobs.jsonl --preview
 python3 -m unittest discover -v
@@ -50,6 +51,17 @@ node tests/roundtrip.mjs
 ```
 
 结果在 output/ 下，含 .md 和 .html。state/ 保存最近 60 天已展示岗位的摘要。--preview 不写历史，--date YYYY-MM-DD 设定邮箱窗口与资格截止日期，网站始终取当前公开列表，不提供历史快照。--input 可以重复附加多个 JSONL，--offline 仅处理本地输入。示例使用虚构岗位。
+
+## 德国与长三角合并日报
+
+Actions 的 DE 任务使用 `--yrd`。德国岗位仍按原规则筛选。长三角按[国家统计局的范围](https://www.stats.gov.cn/zs/tjws/tjjc/202301/t20230101_1903966.html)覆盖沪苏浙皖全域，按工作地点过滤，支持 41 个城市的中英文地名和部分区县名。只写 China 或远程且没有具体地区的职位不进入清单。明确要求到其他地区线下工作的岗位按正文复核。
+
+- 长三角仅选有外企背景依据的技术岗。先列德企，再列其他外企，待核实岗位单列且同样德企优先。集团背景与合同主体可能不同。排除奔驰集团、常规支持、销售、明显资深岗及明示不满足的要求。
+- 范围包括实习、校招、学生和初级社招。默认按已有本科学历、硕士在读、0 年全职经验做初筛。毕业月份、应届资格、每周可到岗天数和实习月数没有默认值，不能确认时在链接旁列出要求。未明确年限的普通社招通常列为待核实。仍需阅读岗位原文判断具体技术和到岗条件。
+- `settings.json` 中 `YRD.sites` 维护直接扫描的企业渠道，值为公司显示名和集团所在国。支持西门子中国、SmartRecruiters、SuccessFactors 列表与卡片、Apple、Amazon 和 Greenhouse。每次抓当前公开在招列表，与过去 60 天展示记录比对。长三角网页采集有约五分钟的网络请求预算。限流、超时或网页结构变化时显示受影响的来源，已得到的结果仍会保留。
+- `YRD.employers` 提供跨语言企业别名，用于识别提醒和申请记录。它不代表这些企业都有直连渠道。企业列表之外的岗位也可以通过明确标记企业性质的可信邮件或导入记录进入。缺少企业性质依据时跳过。公开渠道和已有提醒无法覆盖所有外企。
+- 同一封邮件共用柏林时间窗口、扫描历史和当日发送标记。公众测试不带邮箱或个人配置。使用 `--market DE` 不加参数可单独预演德国，`--market CN --yrd --preview` 可单独预演长三角，`--market CN` 继续保留全国三类企业筛选。
+- 可在私有配置中通过 `CN` 指定资格和已投记录，`YRD` 可单独覆盖资格或补充企业来源国。例如 `{"YRD":{"origins":{"示例企业":"DE"},"days_per_week":3,"months":6}}`。导入中国岗位可给出 `owner` 为“外企”，或 `origin` 为已知的境外集团所在国两字母代码。
 
 ## 中国筛选
 
@@ -95,5 +107,7 @@ JOB_CONFIG='{"CN":{"areas":["合肥","上海/浦东新区","江苏省"],"degree"
 - [调度及加密报告](.github/workflows/daily.yml) · [采集](seeker/sources.py) · [筛选](seeker/core.py) · [邮箱](seeker/mail.py) · [报告](seeker/report.py)
 - [本地输入样例](examples/jobs.jsonl)每行一个对象，至少提供 country、company、title、city、url。可补充 id、kind、owner、deadline、description、requires、remote、active。多地用分号分隔。只导入可信的具体 HTTPS 岗位入口。
 - CI 在推送与 PR 上跑离线测试。main 提交信息带 [live-check] 时额外对德国及中国公开来源做只读预演，不读取私密信息，不更新历史。
+
+main 提交信息带 [yrd-check] 时运行不带密钥的德国和长三角公开来源联合预演，不发送邮件，不写入投递历史。
 
 维护者可在 main 上更新 daily.yml 或 notify.py 且提交信息含 [digest-check] 时触发一次德国日报检查。未配置 JOB_MAIL 时只预演，不推进去重缓存。

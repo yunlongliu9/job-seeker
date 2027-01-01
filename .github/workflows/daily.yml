@@ -106,6 +106,8 @@ jobs:
           REPEAT: ${{ inputs.repeat }}
         run: |
           args=()
+          # One Berlin-time delivery and cache for Germany + Yangtze Delta.
+          if [[ "$MARKET" == DE ]]; then args+=(--yrd); fi
           if [[ "$REPEAT" == true ]]; then args+=(--all); fi
           if [[ "$GITHUB_EVENT_NAME" == push && -z "$JOB_MAIL" ]]; then args+=(--preview); fi
           python3 -m seeker --date "$REPORT_DAY" --market "$MARKET" "${args[@]}"

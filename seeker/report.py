@@ -6,7 +6,22 @@ from urllib.parse import quote
 from .core import OWNERS
 
 
-def group(j, country):
+DELTA_GROUPS = ['长三角 · 德企', '长三角 · 其他外企', '长三角 · 待核实']
+
+
+def sections(country, delta=False):
+    if country == 'CN':
+        return DELTA_GROUPS if delta else [*OWNERS, '待核实']
+    if delta:
+        return ['德国 · 企业岗位', '德国 · 科研岗位', '德国 · 待核实', *DELTA_GROUPS]
+    return ['企业岗位', '科研岗位', '待核实']
+
+
+def group(j, country, delta=False):
+    if j.get('region') == 'YRD':
+        return DELTA_GROUPS[2 if j['pending'] else (0 if j['german'] else 1)]
+    if delta and country == 'DE':
+        return '德国 · ' + group(j, country)
     if j['pending']:
         return '待核实'
     if country == 'CN':
@@ -17,7 +32,7 @@ def group(j, country):
 def label(j):
     extra = '、'.join(j['pending'])
     if extra and j.get('owner'):
-        extra = j['owner'] + ' · ' + extra
+        extra = ('德企' if j.get('german') else j['owner']) + ' · ' + extra
     return f"{j['company']} · {j['title']}（{j['city']}）" + (' — ' + extra if extra else '')
 
 
@@ -27,7 +42,9 @@ def md(value):
 
 def render(jobs, cfg, day, warnings, note):
     country = cfg['country']
-    heading = f'{country} · {day.isoformat()} · 岗位筛选'
+    delta = bool(cfg.get('supplement') or cfg.get('yrd'))
+    name = ('德国与长三角外企' if country == 'DE' else '长三角外企') if delta else country
+    heading = f'{name} · {day.isoformat()} · 岗位筛选'
     notes = [note]
     if warnings:
         notes.append('部分数据未能核实，保留其余结果。' + '、'.join(sorted(warnings)))
@@ -54,9 +71,8 @@ a:hover,a:focus{background:#10473f}small,b{display:block}small{margin-top:5px}
     markup.append('<header><input aria-label="关键词" placeholder="岗位、技术或企业"><select aria-label="地点"><option value="">全部地区</option>')
     markup.extend('<option>' + esc(city) + '</option>' for city in sorted(set(j['city'] for j in jobs)))
     markup.append('</select></header>')
-    groups = list(OWNERS) if country == 'CN' else ['企业岗位', '科研岗位']
-    for name in groups + ['待核实']:
-        rows = [j for j in jobs if group(j, country) == name]
+    for name in sections(country, delta):
+        rows = [j for j in jobs if group(j, country, delta) == name]
         if not rows:
             continue
         markdown.extend(['## ' + name, '', '| 企业＋完整岗位名（地点） | 具体申请链接 |', '|---|---|'])

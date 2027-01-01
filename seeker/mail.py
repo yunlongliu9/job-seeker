@@ -11,6 +11,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, build_opener, Request
 
+from . import yrd
 from .core import company_key, direct, match, norm, title_key, contains, TECH
 
 ROOT = 'https://gmail.googleapis.com/gmail/v1/users/me/messages'
@@ -122,8 +123,19 @@ def job_url(url, extra):
 
 
 def alerts(lines, cfg):
-    cities = cfg.get('priority', []) + cfg.get('areas', []) + cfg.get('mail_cities', [])
+    yield from market_alerts(lines, cfg)
+    if cfg.get('supplement'):
+        yield from market_alerts(lines, cfg['supplement'])
+
+
+def market_alerts(lines, cfg):
+    cities = cfg.get('mail_cities', []) + cfg.get('priority', []) + cfg.get('areas', [])
     extra = cfg.get('mail_hosts', [])
+    if cfg.get('yrd'):
+        extra = extra + ['jobs.apple.com', 'amazon.jobs', 'jobs.sap.com', 'apply.careers.microsoft.com',
+                         'jobs.bmwgroup.com', 'jobs.volkswagen-group.com', 'jobs.infineon.com',
+                         'careers.abb', 'jobs.51job.com', 'shixiseng.com', 'liepin.com', 'jobs.nvidia.com']
+        extra += [site[3:] for site in cfg['sites'] if site.startswith('sf:')]
     for i, line in enumerate(lines):
         for link in re.findall(r'https://[^\s<>"]+', line):
             url = job_url(link.rstrip(').,]'), extra)
@@ -139,7 +151,11 @@ def alerts(lines, cfg):
                         break
                 elif len(s) < 280:
                     context.append(s)
-            title = next((s for s in context[:3] if match(r'werkstud|working.student|hiwi|hilfskraft|' + TECH, s)), '')
+            if cfg.get('yrd'):
+                title = next((s for s in context[:3] if yrd.technical(s, cfg)
+                              and yrd.key(s) not in cfg['directory']), '')
+            else:
+                title = next((s for s in context[:3] if match(r'werkstud|working.student|hiwi|hilfskraft|' + TECH, s)), '')
             if not title:
                 title = next((s for s in reversed(lines[max(0, i - 3):i])
                               if not s.startswith('http') and match('werkstud|working.student|hilfskraft|校招|实习', s)), '')
@@ -147,6 +163,24 @@ def alerts(lines, cfg):
                 continue
             attrs = [s for s in context if s != title]
             pieces = [p.strip() for s in attrs[:5] for p in re.split(r'\s+[·•|–-]\s+|\s*·\s*', s)]
+            if cfg.get('yrd'):
+                # Preserve the original location when two cities share their romanization.
+                city = next((p for p in pieces if any(contains(c, p) for c in cities)), '')
+                if not city:
+                    continue
+                company = next((p for p in pieces if yrd.key(p) in cfg['directory']), '')
+                info = {}
+                # Only trust an explicit company-type field in the same card.
+                tags = {p.strip('[]【】()（） ') for p in pieces}
+                if not company and tags & {'外商独资', '外企', '外资企业', '德企', '德国独资', '德资企业'}:
+                    company = next((p for p in pieces if p.endswith(('有限公司', '公司', 'GmbH', 'Inc.', 'Ltd.'))), '')
+                    info['owner'] = '外企'
+                    if tags & {'德企', '德国独资', '德资企业'}:
+                        info['origin'] = 'DE'
+                if company:
+                    yield dict(company=company, title=title, city=city, country='CN',
+                               url=url, source='mail', checks=['核对提醒原文与入口'], **info)
+                continue
             city = next((c for c in cities if any(contains(c, s) for s in pieces + [title])), '')
             company = next((p for p in pieces if 1 < len(p) < 100 and not any(contains(c, p) for c in cities)
                             and not match('bewerben|apply|remote|promoted|ago|vor \\d|hybrid|anschauen|details', p)), '')
@@ -165,14 +199,22 @@ def evidence(subject, sender, lines, labels):
     if match(r'job alert|jobalarm|jobempfehlung|stellenangebote|jobs für dich|职位推荐', subject):
         return
     return (norm(subject + ' ' + sender + ' ' + sample),
-            title_key(subject + ' ' + sample), subject + ' ' + sample[:700])
+            title_key(subject + ' ' + sample), subject + ' ' + sample[:700] + ' ' + sender)
 
 
 def applied(j, records):
     org, title = company_key(j['company']), title_key(j['title'])
+    aliases = [company_key(s) for s in j.get('aliases', [j['company']])]
+    if org == 'siemens':
+        aliases.append('西门子')
     for body, titles, short in records:
-        if not org or (org not in body and not (org == 'siemens' and '西门子' in body)):
+        if not any(alias and alias in body for alias in aliases):
             continue
+        if j.get('region') == 'YRD' and len(org) <= 3:
+            # 'SAP' can span two unrelated words once whitespace is stripped.
+            if not any(re.search(r'(?<![a-z])' + re.escape(alias) + r'(?![a-z])', short, re.I)
+                       for alias in aliases) and not re.search(re.escape(org) + r'(?:com|de|cn)', body):
+                continue
         if title in titles or (j.get('id') and len(str(j['id'])) >= 4 and str(j['id']) in body):
             return True
         # A receipt without an identifiable position blocks the entire company.
