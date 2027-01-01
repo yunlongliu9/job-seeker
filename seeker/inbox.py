@@ -3,8 +3,11 @@ import imaplib
 import re
 import ssl
 import time
+from datetime import datetime, timezone
+from email import policy
+from email.parser import BytesHeaderParser
 
-from .mail import HISTORY, evidence, alerts, parse
+from .mail import APPLICATION, evidence, alerts, parse
 
 
 def folders(client):
@@ -23,13 +26,52 @@ def folders(client):
     return found
 
 
-def search(client, query):
-    # Literals support non-ASCII subjects and avoid interpolating search terms.
-    client.literal = query.encode('utf-8')
-    status, rows = client.uid('SEARCH', None, 'X-GM-RAW')
+def search(client, since):
+    # IMAP SINCE is day-granular. Pad the date for server time zones, then
+    # compare INTERNALDATE to the exact Unix boundaries in the client.
+    start = datetime.fromtimestamp(since - 86400, timezone.utc)
+    month = 'Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec'.split()[start.month - 1]
+    status, rows = client.uid('SEARCH', None, 'SINCE', f'{start.day:02}-{month}-{start.year}')
     if status != 'OK':
         raise ValueError('IMAP search failed')
-    return set(rows[0].split()) if rows and rows[0] else set()
+    return sorted(set(rows[0].split())) if rows and rows[0] else []
+
+
+def candidates(client, ids, start, end, since, warn):
+    # Search decoded headers locally. This also handles localized German and
+    # Chinese subjects without non-ASCII Gmail IMAP search expressions.
+    pattern = re.compile(APPLICATION + r'|bewerbung|application|interview|applied|applying|投递|申请|面试', re.I)
+    parser = BytesHeaderParser(policy=policy.default)
+    for offset in range(0, len(ids), 150):
+        batch = ids[offset:offset+150]
+        status, items = client.uid('FETCH', b','.join(batch),
+                                   '(UID INTERNALDATE BODY.PEEK[HEADER.FIELDS (SUBJECT)])')
+        if status != 'OK':
+            warn('Gmail', '邮件标题读取失败')
+            yield from batch
+            continue
+        missing = set(batch)
+        for item in items:
+            if not isinstance(item, tuple):
+                continue
+            header, data = item
+            uid = re.search(rb'\bUID (\d+)', header)
+            parsed = imaplib.Internaldate2tuple(header)
+            if uid is None or parsed is None:
+                continue
+            missing.discard(uid[1])
+            when = int(time.mktime(parsed))
+            if start <= when < end:
+                yield uid[1]
+            elif when >= since:
+                try:
+                    subject = str(parser.parsebytes(data).get('Subject', ''))
+                except Exception:
+                    yield uid[1]
+                    continue
+                if pattern.search(subject) and not subject.startswith('[Job Seeker]'):
+                    yield uid[1]
+        yield from sorted(missing)
 
 
 def read_batch(client, ids, warn):
@@ -72,17 +114,10 @@ def scan(account, cfg, start, end, warn):
             try:
                 if client.select(boxes[tag], readonly=True)[0] != 'OK':
                     raise ValueError('Cannot open mailbox')
-                ids = set()
+                ids = search(client, min(start, since))
                 if tag == b'\\All':
-                    ids.update(search(client, f'after:{start-1} before:{end}'))
-                    query = f'after:{since-1} ' + HISTORY
-                else:
-                    query = f'after:{since-1}'
-                try:
-                    ids.update(search(client, query))
-                except Exception as exc:
-                    warn('Gmail search', type(exc).__name__)
-                for mid, when, header, data in read_batch(client, sorted(ids), warn):
+                    ids = list(candidates(client, ids, start, end, since, warn))
+                for mid, when, header, data in read_batch(client, ids, warn):
                     if mid in seen:
                         continue
                     seen.add(mid)

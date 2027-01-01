@@ -4,10 +4,10 @@ on:
     branches: [main]
     paths: ['.github/workflows/daily.yml', 'seeker/notify.py']
   schedule:
-    - cron: '0 9 * * *'
-      timezone: Europe/Berlin
-    - cron: '0 9 * * 0-6'
-      timezone: Asia/Shanghai
+    # UTC tick for 09:00 Shanghai, 09:00 Berlin summer and winter.
+    - cron: '0 1,7,8 * * *'
+    # Catch dropped or delayed ticks. The daily marker suppresses duplicates.
+    - cron: '23 1,2,7,8,9,10,12 * * *'
   workflow_dispatch:
     inputs:
       market:
@@ -22,43 +22,43 @@ on:
 permissions:
   contents: read
 jobs:
-  scan:
+  plan:
     if: >-
       github.ref == 'refs/heads/main' &&
-      (github.event_name == 'workflow_dispatch' ||
-      (github.event_name == 'push' && contains(github.event.head_commit.message, '[digest-check]')) ||
-      (github.event.schedule == '0 9 * * *' && contains(vars.JOB_MARKETS || 'DE', 'DE')) ||
-      (github.event.schedule == '0 9 * * 0-6' && contains(vars.JOB_MARKETS, 'CN')))
+      (github.event_name != 'push' || contains(github.event.head_commit.message, '[digest-check]'))
+    runs-on: ubuntu-latest
+    outputs:
+      items: ${{ steps.choose.outputs.items }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Choose markets by local date and time
+        id: choose
+        env:
+          REQUESTED: ${{ inputs.market }}
+          ENABLED: ${{ vars.JOB_MARKETS }}
+        run: python3 -m seeker.schedule
+  scan:
+    needs: plan
+    if: needs.plan.outputs.items != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.items) }}
     concurrency:
-      group: job-seeker-daily
+      group: job-seeker-daily-${{ matrix.market }}
       cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 50
+    env:
+      MARKET: ${{ matrix.market }}
+      REPORT_DAY: ${{ matrix.day }}
     steps:
-      - name: Choose scheduled market
-        id: choose
-        env:
-          REQUESTED: ${{ inputs.market || (github.event_name == 'push' && 'DE') || '' }}
-          ENABLED: ${{ vars.JOB_MARKETS || 'DE' }}
-        run: |
-          python3 - <<'PY'
-          import json, os
-          market = os.environ.get("REQUESTED")
-          if not market:
-              # GitHub passes the cron expression, not a zone, in event.schedule.
-              cron = json.load(open(os.environ["GITHUB_EVENT_PATH"]))["schedule"]
-              market = {"0 9 * * *": "DE", "0 9 * * 0-6": "CN"}[cron]
-              if market not in os.environ["ENABLED"].upper().replace(" ", "").split(","):
-                  market = ""
-          if market in ("DE", "CN"):
-              with open(os.environ["GITHUB_OUTPUT"], "a") as out:
-                  print("market=" + market, file=out)
-          PY
-      - if: steps.choose.outputs.market
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-      - if: steps.choose.outputs.market
+      - name: Select delivery mode
         id: mode
         env:
           DELIVERY: ${{ secrets.JOB_MAIL }}
@@ -74,31 +74,45 @@ jobs:
             if [[ ${#PASSWORD} -lt 16 ]]; then echo "Set REPORT_PASSWORD first"; exit 1; fi
           fi
           echo "kind=$mode" >> "$GITHUB_OUTPUT"
-      - if: steps.choose.outputs.market
-        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
+      - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: state
-          key: seen-v1-${{ steps.choose.outputs.market }}-${{ steps.mode.outputs.kind }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: seen-v1-${{ matrix.market }}-${{ steps.mode.outputs.kind }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
-            seen-v1-${{ steps.choose.outputs.market }}-${{ steps.mode.outputs.kind }}-
-      - if: steps.choose.outputs.market
+            seen-v1-${{ matrix.market }}-${{ steps.mode.outputs.kind }}-
+      - name: Check delivery marker
+        id: gate
+        env:
+          MODE: ${{ steps.mode.outputs.kind }}
+          REPEAT: ${{ inputs.repeat }}
+        run: |
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+          from seeker.schedule import due
+          run = os.getenv('REPEAT') == 'true' or due(os.environ['MARKET'], os.environ['REPORT_DAY'], os.environ['MODE'], Path('state'))
+          print('Report due' if run else 'Report already delivered for this market and date')
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as out:
+              print('due=' + str(run).lower(), file=out)
+          PY
+      - name: Scan and build digest
+        if: steps.gate.outputs.due == 'true'
         id: report
         env:
           JOB_MAIL: ${{ secrets.JOB_MAIL }}
           JOB_CONFIG: ${{ secrets.JOB_CONFIG }}
           REPORT_PASSWORD: ${{ secrets.REPORT_PASSWORD }}
           GMAIL_OAUTH: ${{ secrets.GMAIL_OAUTH }}
-          MARKET: ${{ steps.choose.outputs.market }}
           REPEAT: ${{ inputs.repeat }}
         run: |
           args=()
           if [[ "$REPEAT" == true ]]; then args+=(--all); fi
           if [[ "$GITHUB_EVENT_NAME" == push && -z "$JOB_MAIL" ]]; then args+=(--preview); fi
-          python3 -m seeker --market "$MARKET" "${args[@]}"
+          python3 -m seeker --date "$REPORT_DAY" --market "$MARKET" "${args[@]}"
       - name: Send digest to the account owner
         id: email
         if: >-
-          !cancelled() && steps.choose.outputs.market &&
+          !cancelled() && steps.gate.outputs.due == 'true' &&
           (steps.report.outcome == 'success' || steps.report.outcome == 'failure')
         env:
           JOB_MAIL: ${{ secrets.JOB_MAIL }}
@@ -107,17 +121,20 @@ jobs:
       - if: always() && steps.report.outcome == 'success' && steps.mode.outputs.kind == 'private'
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
-          name: encrypted-report-${{ github.run_attempt }}
+          name: encrypted-report-${{ matrix.market }}-${{ github.run_attempt }}
           path: output/*.locked.html
           if-no-files-found: error
           retention-days: 7
       - if: steps.report.outcome == 'success' && steps.mode.outputs.kind == 'public'
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
-          name: public-job-board-${{ github.run_attempt }}
+          name: public-job-board-${{ matrix.market }}-${{ github.run_attempt }}
           path: output/*.html
           if-no-files-found: error
           retention-days: 7
+      - name: Mark public report complete
+        if: steps.report.outcome == 'success' && steps.mode.outputs.kind == 'public' && github.event_name != 'push'
+        run: echo "$REPORT_DAY" > "state/$MARKET.done"
       - if: >-
           !cancelled() && steps.report.outcome == 'success' &&
           (steps.email.outputs.sent == 'yes' ||
@@ -125,4 +142,4 @@ jobs:
         uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: state
-          key: seen-v1-${{ steps.choose.outputs.market }}-${{ steps.mode.outputs.kind }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: seen-v1-${{ matrix.market }}-${{ steps.mode.outputs.kind }}-${{ github.run_id }}-${{ github.run_attempt }}

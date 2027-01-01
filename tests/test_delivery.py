@@ -109,10 +109,15 @@ class Email(unittest.TestCase):
         msg.set_content('<a href="https://de.linkedin.com/jobs/view/123456">Werkstudent Cloud</a><p>ABC GmbH · Erlangen</p>', subtype='html')
         def fetch(tag, *args):
             if tag == 'SEARCH':
-                return 'OK', [b'1 2' if b'before:' in client.literal else b'']
+                self.assertEqual(args[1], 'SINCE')
+                return 'OK', [b'1 2' if client.select.call_args.args[0] == b'"Mail"' else b'']
+            if 'HEADER.FIELDS' in args[-1]:
+                return 'OK', [(f'1 (UID {uid} INTERNALDATE "{day}-Dec-2026 08:00:00 +0000"'.encode(), b'Subject: Job alert')
+                              for uid, day in [(1, 30), (2, 31)]]
+            self.assertEqual(args[0], b'1')
             self.assertIn('BODY.PEEK[]', args[-1])
             return 'OK', [(f'1 (X-GM-MSGID {day} INTERNALDATE "{day}-Dec-2026 08:00:00 +0000"'.encode(), msg.as_bytes())
-                           for day in [30, 31]]
+                           for day in [30]]
         client.uid.side_effect = fetch
         cfg = config('DE', {})
         jobs, _ = inbox.scan(notify.account(TEST), cfg, *window(TODAY, cfg['timezone']), self.fail)
