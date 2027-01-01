@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 from email import policy
 from email.parser import BytesHeaderParser
 
-from .mail import APPLICATION, evidence, alerts, parse
+from .mail import APPLICATION, evidence, alerts, parse, remember_digest
 
 
 def folders(client):
@@ -97,7 +97,7 @@ def read_batch(client, ids, warn):
             warn('Gmail', '部分邮件缺失')
 
 
-def scan(account, cfg, start, end, warn):
+def scan(account, cfg, start, end, warn, delivered=None):
     address, password, _ = account
     since = int(time.time()) - 60 * 86400
     jobs, history, seen = [], [], set()
@@ -120,16 +120,21 @@ def scan(account, cfg, start, end, warn):
                 for mid, when, header, data in read_batch(client, ids, warn):
                     if mid in seen:
                         continue
-                    seen.add(mid)
                     try:
                         subject, sender, lines = parse(data)
-                        if subject.startswith('[Job Seeker]'):
-                            continue
                         labels = []
                         if tag == b'\\Sent' or b'\\Sent' in header:
                             labels.append('SENT')
                         if tag == b'\\Drafts' or b'\\Draft' in header:
                             labels.append('DRAFT')
+                        if subject.startswith('[Job Seeker]'):
+                            # All Mail can omit the Sent label. In that case let
+                            # the dedicated Sent folder establish provenance.
+                            if 'SENT' in labels and when >= since:
+                                remember_digest(delivered, subject, lines, labels)
+                                seen.add(mid)
+                            continue
+                        seen.add(mid)
                         ev = evidence(subject, sender, lines, labels) if when >= since else None
                         if ev:
                             history.append(ev)

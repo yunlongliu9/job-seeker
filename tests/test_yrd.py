@@ -1,14 +1,16 @@
+import base64
 import json
 import os
 import tempfile
+import time
 import unittest
 from contextlib import chdir, redirect_stdout
 from io import StringIO
 from datetime import date
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
-from seeker import core, mail, notify, sources
+from seeker import core, inbox, mail, notify, sources
 from seeker.__main__ import config, delta_config, run, shortlist
 from seeker.report import render
 
@@ -121,6 +123,90 @@ class Delta(unittest.TestCase):
         md, dashboard = render(jobs, dict(de, supplement=CN), DAY, [], 'note')
         self.assertEqual(md.count('[直接申请]'), 4)
         self.assertEqual(dashboard.count('<article '), 4)
+
+    def test_mail_always_has_two_ordered_regions(self):
+        de = core.select(DE, config('DE', {}), DAY)
+        report = notify.digest([pick(company='Apple'), de, pick(), pick(description='实习至少6个月')],
+                               'DE', DAY, [], 'note', True)
+        report['sections'].reverse()
+        msg = notify.message(report, 'example@gmail.com')
+        for mime in ('html', 'plain'):
+            body = msg.get_body(mime).get_content()
+            top, bottom = body.split('中国岗位（长三角外企）')
+            self.assertIn('德国岗位', top)
+            self.assertIn('1 个匹配 · 0 个待核实', top)
+            self.assertIn(DE['url'], top)
+            self.assertNotIn(POST['url'], top)
+            self.assertIn('2 个匹配 · 1 个待核实', bottom)
+            self.assertNotIn(DE['url'], bottom)
+            self.assertLess(bottom.index('SAP'), bottom.index('Apple'))
+            self.assertEqual(body.count('https://'), 4)
+        self.assertIn('<hr ', msg.get_body('html').get_content())
+
+    def test_empty_and_failed_regions(self):
+        for jobs, errors in [([], []), ([pick()], ['German <feed>']), ([], ['长三角 · Chinese feed']),
+                             ([], ['Gmail read'])]:
+            msg = notify.message(notify.digest(jobs, 'DE', DAY, errors, 'note', True), 'example@gmail.com')
+            for mime in ('plain', 'html'):
+                top, bottom = msg.get_body(mime).get_content().split('中国岗位（长三角外企）')
+                self.assertIn('德国岗位', top)
+                self.assertNotIn('Chinese feed', top)
+                self.assertNotIn('German', bottom)
+                self.assertEqual('今天没有' in top, not errors or errors[0].startswith('长三角'))
+                self.assertEqual('今天没有' in bottom, not errors)
+                if jobs:
+                    self.assertIn(POST['url'], bottom)
+                    self.assertIn('German', top)
+                    self.assertNotIn('Chinese feed', bottom)
+                if errors == ['Gmail read']:
+                    self.assertEqual((top + bottom).count('Gmail read'), 1)
+            self.assertNotIn('<feed>', msg.get_body('html').get_content())
+
+    def test_recover_sent_links_without_blocking_promotions_or_repeat(self):
+        pending = dict(POST, description='实习至少6个月', url='https://example.org/jobs/软件(1)')
+        de = core.select(DE, config('DE', {}), DAY)
+        report = notify.digest([de, pick(**pending)], 'DE', DAY, [], 'note', True)
+        msg = notify.message(report, 'example@gmail.com')
+        subject, _, lines = mail.parse(msg.as_bytes())
+        delivered = {}
+        for labels in (['INBOX'], ['DRAFT']):
+            mail.remember_digest(delivered, subject, lines, labels)
+        self.assertFalse(delivered)
+        mail.remember_digest(delivered, subject + ' · 合并补发', lines, ['SENT'])
+        self.assertEqual(delivered, {DE['url']: 2, notify.job_link(pending['url']): 1})
+        def replay(job, cfg=CN, repeat=False):
+            return shortlist([job], cfg, DAY, [], {}, b'', self.fail, repeat, delivered)
+        self.assertFalse(replay(DE, config('DE', {})))
+        self.assertFalse(replay(pending))
+        self.assertTrue(replay(pending, repeat=True))
+        self.assertTrue(replay(dict(pending, description='')))
+        self.assertTrue(replay(POST))
+
+    def test_sent_copy_from_both_mail_adapters(self):
+        msg = notify.message(notify.digest([pick()], 'DE', DAY, [], 'note', True), 'example@gmail.com')
+        raw = msg.as_bytes()
+        now = int(time.time())
+        cfg = config('DE', {})
+        delivered = {}
+        client = MagicMock()
+        client.select.return_value = ('OK', [])
+        with patch.object(inbox.imaplib, 'IMAP4_SSL') as connect, \
+                patch.object(inbox, 'folders', return_value={b'\\All': 'all', b'\\Drafts':'drafts', b'\\Sent':'sent'}), \
+                patch.object(inbox, 'search', return_value=[b'1']), \
+                patch.object(inbox, 'candidates', return_value=[b'1']), \
+                patch.object(inbox, 'read_batch', return_value=[(b'ID', now, b'', raw)]):
+            connect.return_value.__enter__.return_value = client
+            result = inbox.scan(('user', 'test', True), cfg, now-1, now+1, self.fail, delivered)
+            self.assertEqual(result, ([], []))
+            self.assertEqual(delivered, {POST['url']: 2})
+        delivered.clear()
+        row = dict(internalDate=now*1000, raw=base64.urlsafe_b64encode(raw).decode(), labelIds=['SENT'])
+        with patch.object(mail, 'ids', return_value=['id']), \
+                patch.object(mail, 'google', side_effect=[{'access_token':'x'}, row]):
+            creds = dict(client_id='', client_secret='', refresh_token='')
+            result = mail.scan(creds, cfg, now-1, now+1, self.fail, delivered)
+            self.assertEqual(result, ([], []))
+            self.assertEqual(delivered, {POST['url']: 2})
 
     def test_two_markets_one_mail_scan(self):
         lines = ['https://linkedin.com/jobs/view/123456', 'Backend Developer Intern', 'SAP · Shanghai',

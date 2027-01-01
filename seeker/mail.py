@@ -189,6 +189,22 @@ def market_alerts(lines, cfg):
                            url=url, source='mail', checks=['核对提醒原文与入口'])
 
 
+def remember_digest(delivered, subject, lines, labels):
+    """Recover displayed links from our sent copy, independently of applications."""
+    if (delivered is None or 'SENT' not in labels or
+            not subject.startswith('[Job Seeker] 德国与长三角外企岗位 · ')):
+        return
+    status = 0
+    for line in lines:
+        if line == '待核实':
+            status = 1
+        elif line in ('企业岗位', '科研岗位', '德企', '其他外企'):
+            status = 2
+        elif status and line.startswith('https://') and (url := direct(line)):
+            # A role can appear in both MIME parts or be confirmed in a later digest.
+            delivered[url] = max(delivered.get(url, 0), status)
+
+
 def evidence(subject, sender, lines, labels):
     if subject.startswith('[Job Seeker]'):
         return
@@ -224,7 +240,7 @@ def applied(j, records):
     return False
 
 
-def scan(credentials, cfg, start, end, warn):
+def scan(credentials, cfg, start, end, warn, delivered=None):
     token = google('https://oauth2.googleapis.com/token', fields={
         k: credentials[k] for k in ('client_id', 'client_secret', 'refresh_token')
     } | {'grant_type': 'refresh_token'})['access_token']
@@ -242,20 +258,24 @@ def scan(credentials, cfg, start, end, warn):
             row = google(ROOT + '/' + mid + '?format=raw', token)
             when = int(row['internalDate'])
             subject, sender, lines = parse(base64.urlsafe_b64decode(row['raw'] + '==='))
+            labels = row.get('labelIds', [])
             if subject.startswith('[Job Seeker]'):
-                return [], None
-            record = evidence(subject, sender, lines, row.get('labelIds', [])) if when >= since * 1000 else None
+                prior = (subject, lines, labels) if when >= since * 1000 else None
+                return [], None, prior
+            record = evidence(subject, sender, lines, labels) if when >= since * 1000 else None
             if record or not (start * 1000 <= when < end * 1000):
-                return [], record
-            return list(alerts(lines, cfg)), None
+                return [], record, None
+            return list(alerts(lines, cfg)), None, None
         except Exception as exc:
             warn('Gmail read', type(exc).__name__)
-            return [], None
+            return [], None, None
 
     jobs, history = [], []
     with concurrent.futures.ThreadPoolExecutor(5) as pool:
-        for batch, record in pool.map(read, messages):
+        for batch, record, prior in pool.map(read, messages):
             jobs.extend(batch)
             if record:
                 history.append(record)
+            if prior:
+                remember_digest(delivered, *prior)
     return jobs, history

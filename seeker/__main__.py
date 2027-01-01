@@ -61,7 +61,7 @@ def excluded(j, records):
     return False
 
 
-def shortlist(rows, cfg, day, history, seen, secret, warn, repeat=False):
+def shortlist(rows, cfg, day, history, seen, secret, warn, repeat=False, delivered=None):
     candidates = []
     for row in rows:
         try:
@@ -78,6 +78,8 @@ def shortlist(rows, cfg, day, history, seen, secret, warn, repeat=False):
         current.update(keys)
         status = 1 if j['pending'] else 2
         if not repeat and any(seen.get(k, [0, 0])[1] >= status for k in keys):
+            continue
+        if not repeat and delivered and delivered.get(notify.job_link(j['url']), 0) >= status:
             continue
         result.append(j)
         for k in keys:
@@ -155,6 +157,7 @@ def run():
             delta_warn('配置', type(exc).__name__)
 
     rows, history = [], []
+    delivered = {} if args.yrd and market == 'DE' else None
     for path in args.input:
         rows.extend(import_rows(path, warn))
     for row in cfg.get('jobs', []):
@@ -175,10 +178,10 @@ def run():
         if use_mail:
             try:
                 if imap:
-                    alerts, history = inbox.scan(imap, cfg, start, end, warn)
+                    alerts, history = inbox.scan(imap, cfg, start, end, warn, delivered)
                 else:
                     creds = json.loads(token) if token else load(Path('private/gmail.json'), {})
-                    alerts, history = mail.scan(creds, cfg, start, end, warn)
+                    alerts, history = mail.scan(creds, cfg, start, end, warn, delivered)
                 rows.extend(alerts)
             except Exception as exc:
                 warn('Gmail', type(exc).__name__)
@@ -194,11 +197,11 @@ def run():
     state_key = secret
     if delivery and not state_key:
         state_key = hmac.new(delivery[1].encode(), b'job-seeker:state:v1', hashlib.sha256).digest()
-    jobs = shortlist(rows, cfg, day, history, seen, state_key, warn, args.all)
+    jobs = shortlist(rows, cfg, day, history, seen, state_key, warn, args.all, delivered)
     if delta:
         try:
             delta_rows = [j for j in rows if isinstance(j, dict) and str(j.get('country')).upper() == 'CN']
-            jobs.extend(shortlist(delta_rows, delta, day, history, seen, state_key, delta_warn, args.all))
+            jobs.extend(shortlist(delta_rows, delta, day, history, seen, state_key, delta_warn, args.all, delivered))
         except Exception as exc:
             delta_warn('筛选', type(exc).__name__)
     note = ('已尝试匹配 Gmail 最近 60 天申请记录。' if use_mail else
